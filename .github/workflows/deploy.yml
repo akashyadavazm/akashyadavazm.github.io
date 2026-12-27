@@ -50,6 +50,17 @@ jobs:
           VITE_FIREBASE_MEASUREMENT_ID: ${{ secrets.VITE_FIREBASE_MEASUREMENT_ID }}
         run: npm run build
 
+      - name: Verify production artifact
+        run: |
+          test -f dist/index.html
+          test -f dist/CNAME
+          touch dist/.nojekyll
+          if grep -q '\.tsx' dist/index.html; then
+            echo "ERROR: dist/index.html still references a .tsx source file!"
+            exit 1
+          fi
+          grep -qE '/assets/.*\.js' dist/index.html
+
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

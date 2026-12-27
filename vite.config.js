@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export default defineConfig({
+  base: '/',
   plugins: [
     react(),
     {
@@ -16,13 +17,18 @@ export default defineConfig({
           fs.cpSync(assetsSrc, assetsDest, { recursive: true });
         }
 
-        const rootFiles = ['CNAME', 'robots.txt', 'sitemap.xml'];
+        const rootFiles = ['CNAME', 'robots.txt', 'sitemap.xml', '.nojekyll'];
         for (const file of rootFiles) {
           const src = path.resolve(file);
           const dest = path.resolve('dist', file);
           if (fs.existsSync(src)) {
             fs.copyFileSync(src, dest);
           }
+        }
+
+        const nojekyllDest = path.resolve('dist/.nojekyll');
+        if (!fs.existsSync(nojekyllDest)) {
+          fs.writeFileSync(nojekyllDest, '');
         }
       },
     },
