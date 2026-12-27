@@ -1,11 +1,14 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import type { BlogPost } from '../types';
+import { sanitizeHtml } from '../lib/sanitize';
 
 const BlogEditorModal = lazy(() => import('./BlogEditorModal'));
 
 interface BlogProps {
   posts: BlogPost[];
   isLoading: boolean;
+  isAdmin: boolean;
+  adminEmail?: string;
   onVote: (id: string, isUp: boolean) => Promise<void>;
   onPublish: (data: {
     title: string;
@@ -13,71 +16,19 @@ interface BlogProps {
     image: string;
     content: string;
   }) => Promise<void>;
+  onUpdate: (
+    id: string,
+    data: {
+      title: string;
+      subtitle: string;
+      image: string;
+      content: string;
+    }
+  ) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+  onOpenAdminAuth: (reason?: string) => void;
+  onSignOut: () => Promise<void>;
   onNotify?: (message: string, variant?: 'success' | 'error' | 'info') => void;
-}
-
-const ALLOWED_TAGS = new Set([
-  'P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'H1', 'H2', 'H3', 'H4',
-  'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'A', 'IMG', 'SPAN', 'DIV',
-]);
-
-const DROP_ENTIRELY_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG']);
-
-const SAFE_IMG_SRC_RE =
-  /^(https:\/\/|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i;
-
-const SAFE_HREF_RE = /^(https?:|mailto:|#)/i;
-
-function sanitizeHtml(rawHtml: string): string {
-  try {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(rawHtml, 'text/html');
-
-    const cleanNode = (node: Node) => {
-      const children = Array.from(node.childNodes);
-      for (const child of children) {
-        if (child.nodeType === Node.ELEMENT_NODE) {
-          const el = child as HTMLElement;
-          if (DROP_ENTIRELY_TAGS.has(el.tagName)) {
-            el.remove();
-            continue;
-          }
-          if (!ALLOWED_TAGS.has(el.tagName)) {
-            const textNode = doc.createTextNode(el.textContent || '');
-            el.replaceWith(textNode);
-            continue;
-          }
-          for (const attr of Array.from(el.attributes)) {
-            const name = attr.name.toLowerCase();
-            const val = attr.value.trim();
-            if (name.startsWith('on')) {
-              el.removeAttribute(attr.name);
-            } else if (name === 'href' && !SAFE_HREF_RE.test(val)) {
-              el.removeAttribute(attr.name);
-            } else if (name === 'src' && !SAFE_IMG_SRC_RE.test(val)) {
-              el.removeAttribute(attr.name);
-            } else if (!['href', 'src', 'alt', 'title', 'target', 'rel', 'class'].includes(name)) {
-              el.removeAttribute(attr.name);
-            }
-          }
-          if (el.tagName === 'IMG' && !el.getAttribute('src')) {
-            el.remove();
-            continue;
-          }
-          if (el.tagName === 'A') {
-            el.setAttribute('target', '_blank');
-            el.setAttribute('rel', 'noopener noreferrer');
-          }
-          cleanNode(el);
-        }
-      }
-    };
-
-    cleanNode(doc.body);
-    return doc.body.innerHTML;
-  } catch {
-    return '';
-  }
 }
 
 function stripHtml(html: string): string {
@@ -106,18 +57,81 @@ function formatDate(timestamp?: BlogPost['timestamp']): string {
   return 'Just now';
 }
 
-export const Blog: React.FC<BlogProps> = ({ posts, isLoading, onVote, onPublish, onNotify }) => {
+export const Blog: React.FC<BlogProps> = ({
+  posts,
+  isLoading,
+  isAdmin,
+  adminEmail,
+  onVote,
+  onPublish,
+  onUpdate,
+  onDelete,
+  onOpenAdminAuth,
+  onSignOut,
+  onNotify,
+}) => {
   const [selectedPost, setSelectedPost] = useState<BlogPost | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingPost, setEditingPost] = useState<BlogPost | null>(null);
+  const [pendingDeletePost, setPendingDeletePost] = useState<BlogPost | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
-    if (!selectedPost) return;
+    if (!selectedPost && !pendingDeletePost) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelectedPost(null);
+      if (e.key === 'Escape') {
+        if (pendingDeletePost && !deleting) setPendingDeletePost(null);
+        else if (selectedPost) setSelectedPost(null);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedPost]);
+  }, [selectedPost, pendingDeletePost, deleting]);
+
+  const handleOpenCreate = () => {
+    if (!isAdmin) {
+      onOpenAdminAuth('Sign in as admin to publish a new insight.');
+      return;
+    }
+    setEditingPost(null);
+    setEditorOpen(true);
+  };
+
+  const handleOpenEdit = (post: BlogPost) => {
+    if (!isAdmin) {
+      onOpenAdminAuth('Sign in as admin to edit this insight.');
+      return;
+    }
+    setEditingPost(post);
+    setEditorOpen(true);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDeletePost || !isAdmin) return;
+    setDeleting(true);
+    try {
+      await onDelete(pendingDeletePost.id);
+      if (selectedPost?.id === pendingDeletePost.id) {
+        setSelectedPost(null);
+      }
+      onNotify?.('Insight deleted.', 'success');
+      setPendingDeletePost(null);
+    } catch (err) {
+      console.error('Delete failed', err);
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      onNotify?.(
+        code === 'permission-denied'
+          ? 'Permission denied. Verify your admin UID in Firestore Security Rules.'
+          : 'Failed to delete insight.',
+        'error'
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <section id="blog">
@@ -125,15 +139,40 @@ export const Blog: React.FC<BlogProps> = ({ posts, isLoading, onVote, onPublish,
         <div className="section-header">
           <span className="section-subtitle">Developer Log</span>
           <h2 className="section-title">Technical Insights</h2>
-          <button
-            id="createPostBtn"
-            type="button"
-            className="btn"
-            style={{ marginTop: '20px', display: 'block', marginLeft: 'auto', marginRight: 'auto' }}
-            onClick={() => setCreateOpen(true)}
-          >
-            + Push New Insight
-          </button>
+
+          <div className="blog-admin-actions">
+            {isAdmin ? (
+              <>
+                <button
+                  id="createPostBtn"
+                  type="button"
+                  className="btn"
+                  onClick={handleOpenCreate}
+                >
+                  + Push New Insight
+                </button>
+                <button
+                  type="button"
+                  className="admin-pill-btn"
+                  onClick={() => void onSignOut()}
+                  title={adminEmail || 'Signed in as admin'}
+                >
+                  <i className="fas fa-sign-out-alt" aria-hidden="true" />
+                  <span>Sign Out</span>
+                </button>
+              </>
+            ) : (
+              <button
+                id="adminLoginBtn"
+                type="button"
+                className="admin-pill-btn"
+                onClick={() => onOpenAdminAuth('Sign in with Firebase Auth to publish, edit, or delete insights.')}
+              >
+                <i className="fas fa-lock" aria-hidden="true" />
+                <span>Admin Sign In</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div id="blog-feed" className="blog-grid">
@@ -195,6 +234,34 @@ export const Blog: React.FC<BlogProps> = ({ posts, isLoading, onVote, onPublish,
                     <span>
                       <i className="far fa-clock" /> {formatDate(post.timestamp)}
                     </span>
+                    {isAdmin && (
+                      <div className="blog-card-admin-btns">
+                        <button
+                          type="button"
+                          className="card-icon-btn"
+                          aria-label={`Edit ${post.title}`}
+                          title="Edit insight"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenEdit(post);
+                          }}
+                        >
+                          <i className="fas fa-pen" />
+                        </button>
+                        <button
+                          type="button"
+                          className="card-icon-btn danger"
+                          aria-label={`Delete ${post.title}`}
+                          title="Delete insight"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeletePost(post);
+                          }}
+                        >
+                          <i className="fas fa-trash" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <h3 className="blog-title">{post.title}</h3>
                   {post.subtitle && <div className="blog-subtitle">{post.subtitle}</div>}
@@ -267,7 +334,55 @@ export const Blog: React.FC<BlogProps> = ({ posts, isLoading, onVote, onPublish,
         </div>
       )}
 
-      {createOpen && (
+      {pendingDeletePost && (
+        <div
+          className="modal"
+          id="deletePostModal"
+          style={{ display: 'flex' }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm delete insight"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deleting) setPendingDeletePost(null);
+          }}
+        >
+          <div className="modal-content" style={{ maxWidth: '400px' }}>
+            <button
+              type="button"
+              className="close-modal"
+              aria-label="Cancel delete"
+              disabled={deleting}
+              onClick={() => setPendingDeletePost(null)}
+            >
+              &times;
+            </button>
+            <h3 style={{ color: '#ff3b6b', marginBottom: '0.6rem' }}>Delete Insight?</h3>
+            <p style={{ fontSize: '0.92rem', marginBottom: '1.5rem' }}>
+              Are you sure you want to permanently remove <strong>{pendingDeletePost.title}</strong>?
+            </p>
+            <div className="theme-actions" style={{ marginTop: 0, paddingTop: 0, borderTop: 'none' }}>
+              <button
+                type="button"
+                className="theme-action-btn btn-reset"
+                disabled={deleting}
+                onClick={() => setPendingDeletePost(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="theme-action-btn btn-danger"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deleting ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editorOpen && isAdmin && (
         <Suspense
           fallback={
             <div className="modal" style={{ display: 'flex' }} role="dialog" aria-modal="true">
@@ -278,8 +393,15 @@ export const Blog: React.FC<BlogProps> = ({ posts, isLoading, onVote, onPublish,
           }
         >
           <BlogEditorModal
-            onClose={() => setCreateOpen(false)}
+            editingPost={editingPost}
+            adminEmail={adminEmail}
+            onClose={() => {
+              setEditorOpen(false);
+              setEditingPost(null);
+            }}
             onPublish={onPublish}
+            onUpdate={onUpdate}
+            onSignOut={onSignOut}
             onNotify={onNotify}
           />
         </Suspense>

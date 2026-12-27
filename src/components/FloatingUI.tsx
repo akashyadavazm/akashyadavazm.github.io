@@ -17,6 +17,10 @@ interface FloatingUIProps {
   themePanelOpen: boolean;
   onToggleThemePanel: () => void;
   onCloseThemePanel: () => void;
+  isAdmin: boolean;
+  adminEmail?: string;
+  onOpenAdminAuth: (reason?: string) => void;
+  onSignOut: () => Promise<void>;
   onNotify?: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
@@ -29,6 +33,10 @@ export const FloatingUI: React.FC<FloatingUIProps> = ({
   themePanelOpen,
   onToggleThemePanel,
   onCloseThemePanel,
+  isAdmin,
+  adminEmail,
+  onOpenAdminAuth,
+  onSignOut,
   onNotify,
 }) => {
   const [contactOpen, setContactOpen] = useState(false);
@@ -68,15 +76,29 @@ export const FloatingUI: React.FC<FloatingUIProps> = ({
   };
 
   const handleSave = async () => {
+    if (!isAdmin) {
+      onNotify?.('Sign in as admin to sync global theme.', 'info');
+      onOpenAdminAuth('Sign in as admin to save theme changes globally for all visitors.');
+      return;
+    }
     setSaveLabel('Saving Sync...');
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     try {
       await onSaveTheme();
       setSaveLabel('Sync Complete!');
       onNotify?.('Theme saved to cloud!', 'success');
-    } catch {
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
       setSaveLabel('Sync Failed');
-      onNotify?.('Failed to save theme to cloud.', 'error');
+      onNotify?.(
+        code === 'permission-denied'
+          ? 'Permission denied. Verify your admin UID in Firestore Security Rules.'
+          : 'Failed to save theme to cloud.',
+        'error'
+      );
     }
     saveTimerRef.current = setTimeout(() => setSaveLabel('Save to Cloud'), 2000);
   };
@@ -258,7 +280,7 @@ export const FloatingUI: React.FC<FloatingUIProps> = ({
             id="saveThemeBtn"
             onClick={() => void handleSave()}
           >
-            {saveLabel}
+            {isAdmin ? saveLabel : 'Sign In to Sync'}
           </button>
           <button
             type="button"
@@ -268,6 +290,28 @@ export const FloatingUI: React.FC<FloatingUIProps> = ({
           >
             {resetLabel}
           </button>
+        </div>
+
+        <div className="theme-admin-footer">
+          {isAdmin ? (
+            <>
+              <span className="theme-admin-email" title={adminEmail || 'Admin'}>
+                <i className="fas fa-user-shield" aria-hidden="true" />{' '}
+                {adminEmail || 'Admin'}
+              </span>
+              <button
+                type="button"
+                className="inline-link-btn"
+                onClick={() => void onSignOut()}
+              >
+                Sign Out
+              </button>
+            </>
+          ) : (
+            <span className="theme-local-hint">
+              Theme previews save locally until admin sync.
+            </span>
+          )}
         </div>
       </aside>
     </>

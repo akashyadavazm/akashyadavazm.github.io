@@ -1,0 +1,128 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Replace REPLACE_WITH_YOUR_ADMIN_UID with your real UID from:
+    // Firebase Console -> Authentication -> Users
+    // For maximum security, remove the email fallback once your UID is set.
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && (
+          request.auth.uid == 'REPLACE_WITH_YOUR_ADMIN_UID'
+          || (
+            request.auth.token.email == 'akashyadavazm@gmail.com'
+            && request.auth.token.email_verified == true
+          )
+        );
+    }
+
+    function isValidTheme(data) {
+      return data.keys().hasOnly(['primary', 'secondary', 'font', 'mode'])
+        && data.primary is string && data.primary.size() > 0 && data.primary.size() <= 40
+        && data.secondary is string && data.secondary.size() > 0 && data.secondary.size() <= 40
+        && data.font is string && data.font.size() > 0 && data.font.size() <= 80
+        && data.mode in ['dark', 'light', 'minimalist', 'vibrant', 'thematic'];
+    }
+
+    function isValidBlogFields(data) {
+      return data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.subtitle is string && data.subtitle.size() <= 300
+        && data.image is string && data.image.size() <= 1000
+        && (data.image == '' || data.image.matches('^https://.*'))
+        && data.content is string && data.content.size() <= 100000;
+    }
+
+    // Global portfolio theme (public read, admin-only write)
+    match /website_state/global_theme {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidTheme(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Technical insights / blog posts
+    match /blogs/{blogId} {
+      allow read: if true;
+
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['title', 'subtitle', 'image', 'content', 'score', 'timestamp'])
+        && isValidBlogFields(request.resource.data)
+        && request.resource.data.score == 0
+        && request.resource.data.timestamp == request.time;
+
+      allow update: if
+        (
+          isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'subtitle', 'image', 'content'])
+          && isValidBlogFields(request.resource.data)
+        )
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['score'])
+          && request.resource.data.score is int
+          && (
+            request.resource.data.score == resource.data.score + 1
+            || request.resource.data.score == resource.data.score - 1
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // Public community messages (strict field & length validation)
+    match /messages/{messageId} {
+      allow read: if true;
+
+      allow create: if request.resource.data.keys().hasOnly(['name', 'text', 'timestamp'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 30
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 1
+        && request.resource.data.text.size() <= 280
+        && request.resource.data.timestamp == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // Portfolio like counter (+1 increments only)
+    match /stats/likes {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasOnly(['count'])
+        && request.resource.data.count == 1;
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['count'])
+        && request.resource.data.count is int
+        && request.resource.data.count == resource.data.count + 1;
+      allow delete: if false;
+    }
+
+    // Global view counter (+1 increments only)
+    match /stats/global_views {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasOnly(['count'])
+        && request.resource.data.count == 1;
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['count'])
+        && request.resource.data.count is int
+        && request.resource.data.count == resource.data.count + 1;
+      allow delete: if false;
+    }
+
+    // Daily page views (+1 increments only, YYYY-MM-DD doc IDs)
+    match /page_views/{dateId} {
+      allow read: if true;
+      allow create: if dateId.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && request.resource.data.keys().hasOnly(['views'])
+        && request.resource.data.views == 1;
+      allow update: if dateId.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['views'])
+        && request.resource.data.views is int
+        && request.resource.data.views == resource.data.views + 1;
+      allow delete: if false;
+    }
+
+    // Deny everything else by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

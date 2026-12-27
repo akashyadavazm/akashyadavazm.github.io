@@ -3,6 +3,7 @@ import gsap from 'gsap';
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   increment,
   onSnapshot,
@@ -11,7 +12,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { onAuthStateChanged, signInAnonymously, type User } from 'firebase/auth';
+import { onAuthStateChanged, signInAnonymously, signOut, type User } from 'firebase/auth';
 import { auth, db } from './lib/firebase';
 import {
   THEME_MODES,
@@ -35,6 +36,7 @@ import { Community } from './components/Community';
 import { Footer } from './components/Footer';
 import { FloatingUI } from './components/FloatingUI';
 import { ToastContainer, type ToastItem } from './components/Toast';
+import { AdminAuthModal } from './components/AdminAuthModal';
 
 function applyThemeToRoot(theme: ThemeConfig) {
   const root = document.documentElement;
@@ -64,6 +66,10 @@ function toSafeNumber(val: unknown): number {
 
 export const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [adminAuthOpen, setAdminAuthOpen] = useState(false);
+  const [adminAuthReason, setAdminAuthReason] = useState<string | undefined>(undefined);
+
   const [theme, setTheme] = useState<ThemeConfig>(() => readCachedTheme());
   const [themePanelOpen, setThemePanelOpen] = useState(false);
 
@@ -80,8 +86,12 @@ export const App: React.FC = () => {
 
   const viewIncrementedRef = useRef(false);
   const headerAnimatedRef = useRef(false);
+  const anonAttemptedRef = useRef(false);
   const toastIdRef = useRef(0);
   const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+
+  const isAdmin = Boolean(currentUser && !currentUser.isAnonymous);
+  const adminUser = isAdmin ? currentUser : null;
 
   const dismissToast = useCallback((id: number) => {
     const timer = toastTimersRef.current.get(id);
@@ -140,21 +150,35 @@ export const App: React.FC = () => {
     if (!auth) {
       setMessagesLoading(false);
       setPostsLoading(false);
+      setAuthReady(true);
       return;
     }
 
+    const firebaseAuth = auth;
     let active = true;
 
-    signInAnonymously(auth).catch((err) => {
+    const unsubscribe = onAuthStateChanged(firebaseAuth, (user) => {
       if (!active) return;
-      console.warn('Anonymous auth failed', err);
-      setMessagesLoading(false);
-      setPostsLoading(false);
-    });
 
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      if (active && user) {
+      if (user) {
         setCurrentUser(user);
+        setAuthReady(true);
+        return;
+      }
+
+      setCurrentUser(null);
+      if (!anonAttemptedRef.current) {
+        anonAttemptedRef.current = true;
+        signInAnonymously(firebaseAuth)
+          .catch((err) => {
+            if (!active) return;
+            console.warn('Anonymous auth unavailable; continuing in public mode.', err);
+          })
+          .finally(() => {
+            if (active) setAuthReady(true);
+          });
+      } else {
+        setAuthReady(true);
       }
     });
 
@@ -165,7 +189,7 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!db || !currentUser) return;
+    if (!db || !authReady) return;
 
     const unsubTheme = onSnapshot(
       doc(db, 'website_state', 'global_theme'),
@@ -289,7 +313,19 @@ export const App: React.FC = () => {
       unsubGlobalViews();
       unsubTodayViews();
     };
-  }, [currentUser]);
+  }, [authReady]);
+
+  const openAdminAuth = useCallback((reason?: string) => {
+    setAdminAuthReason(reason);
+    setAdminAuthOpen(true);
+  }, []);
+
+  const handleAdminSignOut = useCallback(async () => {
+    if (!auth) return;
+    anonAttemptedRef.current = false;
+    await signOut(auth);
+    showToast('Signed out of admin session.', 'info');
+  }, [showToast]);
 
   const handleVote = useCallback(
     async (id: string, isUp: boolean) => {
@@ -307,13 +343,40 @@ export const App: React.FC = () => {
   const handlePublishPost = useCallback(
     async (data: { title: string; subtitle: string; image: string; content: string }) => {
       if (!db) throw new Error('Firebase is not configured.');
+      if (!isAdmin) throw new Error('Admin sign-in required.');
       await addDoc(collection(db, 'blogs'), {
         ...data,
         score: 0,
         timestamp: serverTimestamp(),
       });
     },
-    []
+    [isAdmin]
+  );
+
+  const handleUpdatePost = useCallback(
+    async (
+      id: string,
+      data: { title: string; subtitle: string; image: string; content: string }
+    ) => {
+      if (!db) throw new Error('Firebase is not configured.');
+      if (!isAdmin) throw new Error('Admin sign-in required.');
+      await updateDoc(doc(db, 'blogs', id), {
+        title: data.title,
+        subtitle: data.subtitle,
+        image: data.image,
+        content: data.content,
+      });
+    },
+    [isAdmin]
+  );
+
+  const handleDeletePost = useCallback(
+    async (id: string) => {
+      if (!db) throw new Error('Firebase is not configured.');
+      if (!isAdmin) throw new Error('Admin sign-in required.');
+      await deleteDoc(doc(db, 'blogs', id));
+    },
+    [isAdmin]
   );
 
   const handlePostMessage = useCallback(async (name: string, text: string) => {
@@ -327,11 +390,17 @@ export const App: React.FC = () => {
 
   const handleSaveTheme = useCallback(async () => {
     if (!db) throw new Error('Firebase is not configured.');
-    await setDoc(doc(db, 'website_state', 'global_theme'), theme);
-  }, [theme]);
+    if (!isAdmin) throw new Error('Admin sign-in required to save global theme.');
+    await setDoc(doc(db, 'website_state', 'global_theme'), {
+      primary: theme.primary,
+      secondary: theme.secondary,
+      font: theme.font,
+      mode: theme.mode,
+    });
+  }, [theme, isAdmin]);
 
   const handleLike = useCallback(async () => {
-    if (!db || !currentUser) return;
+    if (!db) return;
     const likeDocRef = doc(db, 'stats', 'likes');
     try {
       await runTransaction(db, async (transaction) => {
@@ -346,7 +415,7 @@ export const App: React.FC = () => {
       console.error('Like failed', err);
       showToast('Like failed. Please try again.', 'error');
     }
-  }, [currentUser, showToast]);
+  }, [showToast]);
 
   return (
     <>
@@ -360,8 +429,14 @@ export const App: React.FC = () => {
         <Blog
           posts={posts}
           isLoading={postsLoading}
+          isAdmin={isAdmin}
+          adminEmail={adminUser?.email || undefined}
           onVote={handleVote}
           onPublish={handlePublishPost}
+          onUpdate={handleUpdatePost}
+          onDelete={handleDeletePost}
+          onOpenAdminAuth={openAdminAuth}
+          onSignOut={handleAdminSignOut}
           onNotify={showToast}
         />
         <Community
@@ -385,8 +460,24 @@ export const App: React.FC = () => {
         themePanelOpen={themePanelOpen}
         onToggleThemePanel={() => setThemePanelOpen((prev) => !prev)}
         onCloseThemePanel={() => setThemePanelOpen(false)}
+        isAdmin={isAdmin}
+        adminEmail={adminUser?.email || undefined}
+        onOpenAdminAuth={openAdminAuth}
+        onSignOut={handleAdminSignOut}
         onNotify={showToast}
       />
+      {adminAuthOpen && (
+        <AdminAuthModal
+          adminUser={adminUser}
+          reason={adminAuthReason}
+          onClose={() => {
+            setAdminAuthOpen(false);
+            setAdminAuthReason(undefined);
+          }}
+          onSignOut={handleAdminSignOut}
+          onNotify={showToast}
+        />
+      )}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </>
   );
