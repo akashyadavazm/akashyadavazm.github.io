@@ -3,8 +3,6 @@ import gsap from 'gsap';
 import { Draggable } from 'gsap/Draggable';
 import type { CommunityMessage } from '../types';
 
-gsap.registerPlugin(Draggable);
-
 interface HeroProps {
   messages: CommunityMessage[];
 }
@@ -38,6 +36,7 @@ export const Hero: React.FC<HeroProps> = ({ messages }) => {
     let instances: Draggable[] = [];
     const ctx = gsap.context(() => {
       try {
+        gsap.registerPlugin(Draggable);
         instances = Draggable.create(bubbles, {
           bounds: document.body,
         });
